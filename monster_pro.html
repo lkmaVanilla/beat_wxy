@@ -1,0 +1,931 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <title>暴打王心怡 - 冰与火之歌版</title>
+    <style>
+        body {
+            margin: 0;
+            padding: 0;
+            background-color: #1a1a1a;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            height: 100vh;
+            color: white;
+            font-family: 'Microsoft YaHei', sans-serif;
+            overflow: hidden;
+            user-select: none;
+        }
+        #gameCanvas {
+            border: 4px solid #a0cfec; /* 冰蓝边框 */
+            background-color: #000;
+            box-shadow: 0 0 50px rgba(135, 206, 235, 0.4);
+        }
+        #ui-layer {
+            position: absolute;
+            top: 20px;
+            left: 20px;
+            font-size: 28px;
+            font-weight: bold;
+            pointer-events: none;
+            text-shadow: 2px 2px 0 #000;
+            z-index: 10;
+        }
+        #level-indicator {
+            position: absolute;
+            top: 20px;
+            right: 20px;
+            font-size: 24px;
+            color: #ffd700;
+            font-weight: bold;
+            text-shadow: 2px 2px 0 #000;
+            z-index: 10;
+        }
+        #controls-hint {
+            position: absolute;
+            bottom: 20px;
+            color: #eee;
+            font-size: 16px;
+            background: rgba(0,0,0,0.6);
+            padding: 8px 20px;
+            border-radius: 20px;
+            z-index: 10;
+        }
+    </style>
+</head>
+<body>
+
+    <div id="ui-layer">HP: <span id="hp-display">❤️❤️❤️❤️❤️</span></div>
+    <div id="level-indicator">Level: <span id="level-num">1</span></div>
+    <canvas id="gameCanvas" width="800" height="600"></canvas>
+    <div id="controls-hint">← → 移动 | 空格/W 跳跃 | Q 攻击 (剑/枪)</div>
+
+<script>
+    const canvas = document.getElementById('gameCanvas');
+    const ctx = canvas.getContext('2d');
+    const hpDisplay = document.getElementById('hp-display');
+    const levelDisplay = document.getElementById('level-num');
+
+    // --- 游戏状态 ---
+    const GAME_STATE = {
+        PLAYING: 1,
+        TRANSITION: 2,
+        WON: 3,
+        LOST: 4
+    };
+
+    let currentState = GAME_STATE.PLAYING;
+    let currentLevel = 1;
+    let transitionStartTime = 0;
+    
+    // 雪花粒子数组
+    let snowParticles = [];
+
+    const keys = {
+        left: false,
+        right: false,
+        jump: false,
+        attack: false
+    };
+
+    // --- 实体类 ---
+
+    class PlayerBullet {
+        constructor(x, y) {
+            this.x = x;
+            this.y = y;
+            this.width = 6;
+            this.height = 18;
+            this.speed = 14;
+            this.active = true;
+        }
+        update() {
+            this.y -= this.speed;
+            if (this.y < -20) this.active = false;
+        }
+        draw() {
+            ctx.fillStyle = '#ffdf00'; // 金色能量弹
+            ctx.beginPath();
+            ctx.ellipse(this.x + this.width/2, this.y + this.height/2, this.width/2, this.height/2, 0, 0, Math.PI*2);
+            ctx.fill();
+            // 光晕
+            ctx.shadowBlur = 10;
+            ctx.shadowColor = '#ff4500';
+            ctx.fill();
+            ctx.shadowBlur = 0;
+        }
+    }
+
+    class Player {
+        constructor() {
+            this.width = 40;
+            this.height = 50;
+            this.x = 100;
+            this.y = canvas.height - 100;
+            this.vx = 0;
+            this.vy = 0;
+            this.speed = 5;
+            this.jumpForce = -12;
+            this.gravity = 0.5;
+            this.groundY = canvas.height - 40; 
+            this.onGround = false;
+            
+            this.maxHp = 5;
+            this.hp = 5;
+            
+            this.isInvincible = false;
+            this.invincibleTimer = 0;
+            this.facingRight = true;
+
+            this.canAttack = true;
+            this.isAttacking = false;
+            this.hasDealtDamage = false; 
+            this.attackTimer = 0;      
+            this.attackCooldown = 0;   
+            this.swordHitbox = { x: 0, y: 0, width: 0, height: 0 };
+        }
+
+        update() {
+            if (currentState === GAME_STATE.LOST) return;
+
+            if (keys.left) { this.x -= this.speed; this.facingRight = false; }
+            if (keys.right) { this.x += this.speed; this.facingRight = true; }
+            if (this.x < 40) this.x = 40;
+            if (this.x > canvas.width - 80) this.x = canvas.width - 80;
+
+            if (keys.jump && this.onGround) {
+                this.vy = this.jumpForce;
+                this.onGround = false;
+            }
+
+            this.vy += this.gravity;
+            this.y += this.vy;
+
+            if (this.y + this.height >= this.groundY) {
+                this.y = this.groundY - this.height;
+                this.vy = 0;
+                this.onGround = true;
+            }
+
+            const now = Date.now();
+            if (!this.canAttack && now > this.attackCooldown) this.canAttack = true;
+
+            if (keys.attack && this.canAttack) {
+                this.canAttack = false;
+                this.attackCooldown = now + 500; 
+
+                if (currentLevel === 1) {
+                    this.isAttacking = true;
+                    this.hasDealtDamage = false; 
+                    this.attackTimer = now + 200; 
+                } else {
+                    this.shoot();
+                }
+            }
+
+            if (currentLevel === 1 && this.isAttacking && !this.hasDealtDamage) {
+                this.checkSwordHit();
+            }
+
+            if (now > this.attackTimer) this.isAttacking = false;
+
+            if (this.isInvincible) {
+                if (now - this.invincibleTimer > 1000) this.isInvincible = false;
+            }
+        }
+
+        checkSwordHit() {
+            const swordLength = 90; 
+            const swordX = this.facingRight ? this.x + this.width : this.x - swordLength;
+            const swordY = this.y + 15; 
+            this.swordHitbox = { x: swordX, y: swordY, width: swordLength, height: 30 };
+
+            if (checkRectCollide(this.swordHitbox, boss)) {
+                boss.takeDamage();
+                this.hasDealtDamage = true;
+            }
+        }
+
+        shoot() {
+            const bulletX = this.x + this.width / 2 - 3;
+            const bulletY = this.y - 10;
+            playerBullets.push(new PlayerBullet(bulletX, bulletY));
+        }
+
+        draw() {
+            if (currentState === GAME_STATE.LOST) return;
+            if (this.isInvincible && Math.floor(Date.now() / 100) % 2 === 0) return;
+
+            const x = this.x;
+            const y = this.y;
+            
+            // 马里奥绘制
+            const red = '#d90000'; const blue = '#0033cc'; const skin = '#ffce99'; const brown = '#5c3317'; const yellow = '#ffea00';
+            ctx.fillStyle = red; ctx.fillRect(x, y, 40, 10); ctx.fillRect(x + 10, y - 5, 20, 5); 
+            ctx.fillStyle = skin; ctx.fillRect(x + 5, y + 10, 30, 12);
+            ctx.fillStyle = skin; ctx.fillRect(this.facingRight ? x + 30 : x + 5, y + 14, 5, 5);
+            ctx.fillStyle = 'black'; ctx.fillRect(this.facingRight ? x + 25 : x + 10, y + 18, 10, 3);
+            ctx.fillStyle = blue; ctx.fillRect(x + 8, y + 22, 24, 20);
+            ctx.fillStyle = red; ctx.fillRect(x, y + 22, 8, 15); ctx.fillRect(x + 32, y + 22, 8, 15);
+            ctx.fillStyle = yellow; ctx.beginPath(); ctx.arc(x + 12, y + 28, 2, 0, Math.PI * 2); ctx.arc(x + 28, y + 28, 2, 0, Math.PI * 2); ctx.fill();
+            ctx.fillStyle = brown; ctx.fillRect(x, y + 42, 12, 8); ctx.fillRect(x + 28, y + 42, 12, 8);
+
+            if (currentLevel === 1 && this.isAttacking) {
+                ctx.save();
+                const pivotX = this.facingRight ? x + 35 : x + 5;
+                const pivotY = y + 30;
+                ctx.translate(pivotX, pivotY);
+                if (!this.facingRight) ctx.scale(-1, 1);
+
+                ctx.fillStyle = '#8B4513'; ctx.fillRect(0, -3, 15, 6);
+                ctx.fillStyle = '#FFD700'; ctx.fillRect(15, -8, 5, 16);
+                const bladeLength = 70; 
+                let bladeGrad = ctx.createLinearGradient(0, -5, 0, 5);
+                bladeGrad.addColorStop(0, '#ccc'); bladeGrad.addColorStop(0.5, '#fff'); bladeGrad.addColorStop(1, '#999');
+                ctx.fillStyle = bladeGrad; ctx.fillRect(20, -4, bladeLength, 8); 
+                ctx.beginPath(); ctx.moveTo(20 + bladeLength, -4); ctx.lineTo(20 + bladeLength + 10, 0); ctx.lineTo(20 + bladeLength, 4); ctx.fill();
+                ctx.restore();
+            }
+        }
+
+        takeDamage() {
+            if (!this.isInvincible && currentState === GAME_STATE.PLAYING) {
+                this.hp--;
+                this.isInvincible = true;
+                this.invincibleTimer = Date.now();
+                updateUI();
+                if (this.hp <= 0) {
+                    currentState = GAME_STATE.LOST;
+                }
+            }
+        }
+    }
+
+    class Boss {
+        constructor() {
+            this.initLevel1();
+        }
+
+        initLevel1() {
+            this.width = 120;
+            this.height = 140; 
+            this.x = canvas.width - 200;
+            this.y = canvas.height - 180;
+            this.vx = 0;
+            this.vy = 0;
+            this.speed = 3;
+            this.gravity = 0.5;
+            this.groundY = canvas.height - 40;
+            this.maxHp = 20;
+            this.hp = 20;
+            this.name = "王心怡";
+            this.lastAttackTime = 0;
+            this.deadAngle = 0;
+            this.isDead = false;
+            this.onGround = true;
+            this.moveTimer = 0;
+            this.moveState = 0;
+        }
+
+        initLevel2() {
+            this.width = 240; // 龙的碰撞箱宽度
+            this.height = 90;
+            this.x = canvas.width / 2;
+            this.y = 80;
+            this.vx = 4;
+            this.vy = 0;
+            this.speed = 4;
+            this.gravity = 0.2; 
+            this.groundY = canvas.height - 40;
+            this.maxHp = 20;
+            this.hp = 20;
+            this.name = "王心怡 (凛冬之怒)";
+            this.lastAttackTime = 0;
+            this.deadAngle = 0;
+            this.isDead = false;
+            this.wingCycle = 0; 
+            this.floatY = 0;
+        }
+
+        update() {
+            if (currentState === GAME_STATE.TRANSITION) return;
+
+            if (currentState === GAME_STATE.PLAYING) {
+                if (currentLevel === 1) this.updateLevel1();
+                else this.updateLevel2();
+            } else if (currentState === GAME_STATE.WON) {
+                this.updateDead();
+            }
+        }
+
+        updateLevel1() {
+            const now = Date.now();
+            if (now - this.moveTimer > 1000) {
+                let rand = Math.random();
+                if (rand < 0.3) this.moveState = 0; 
+                else if (rand < 0.65) this.moveState = 1; 
+                else this.moveState = 2; 
+                if (this.onGround && Math.random() < 0.2) { this.vy = -15; this.onGround = false; }
+                this.moveTimer = now;
+            }
+            if (this.moveState === 1) this.vx = -this.speed;
+            else if (this.moveState === 2) this.vx = this.speed;
+            else this.vx = 0;
+
+            this.x += this.vx;
+            if (this.x < canvas.width / 2) this.x = canvas.width / 2;
+            if (this.x > canvas.width - this.width - 20) this.x = canvas.width - this.width - 20;
+
+            this.vy += this.gravity;
+            this.y += this.vy;
+            if (this.y + this.height >= this.groundY) { this.y = this.groundY - this.height; this.vy = 0; this.onGround = true; }
+            if (now - this.lastAttackTime > 2000) { this.attack(); this.lastAttackTime = now; }
+        }
+
+        updateLevel2() {
+            const now = Date.now();
+            this.wingCycle += 0.15;
+            
+            this.x += this.vx;
+            if (this.x < 30 || this.x > canvas.width - this.width - 30) this.vx *= -1;
+            
+            // 悬浮感
+            this.floatY = Math.sin(now / 600) * 30;
+            this.y = 80 + this.floatY;
+
+            if (now - this.lastAttackTime > 1500) { this.attack(); this.lastAttackTime = now; }
+        }
+
+        updateDead() {
+            if (currentLevel === 1) {
+                if (this.deadAngle > -90) {
+                    this.deadAngle -= 2;
+                    this.y += 0.45;
+                }
+                const lyingGroundY = this.groundY - this.width; 
+                if (this.y > lyingGroundY + 5) this.y = lyingGroundY + 5;
+
+            } else {
+                // 第二关：龙坠落
+                this.vy += this.gravity;
+                this.y += this.vy;
+                
+                // 碰撞检测：确保在地板之上
+                if (this.y + this.height >= this.groundY) {
+                    this.y = this.groundY - this.height;
+                    this.vy = 0;
+                }
+            }
+        }
+
+        attack() {
+            const startX = this.x + (currentLevel === 1 ? 0 : this.width/2); 
+            const startY = this.y + (currentLevel === 1 ? 40 : this.height/2 + 20); 
+            let randVx, randVy;
+
+            if (currentLevel === 1) {
+                randVx = -(Math.random() * 7 + 5); 
+                randVy = -(Math.random() * 6 + 10);
+            } else {
+                randVx = (Math.random() - 0.5) * 6; 
+                randVy = (Math.random() * 4 + 7); 
+            }
+            fireballs.push(new Fireball(startX, startY, randVx, randVy));
+        }
+
+        draw() {
+            ctx.save();
+            
+            let centerX = this.x + this.width / 2;
+            let centerY = this.y + this.height; 
+            
+            if (currentLevel === 2) {
+                centerY = this.y + this.height / 2; 
+            }
+
+            if (this.isDead) {
+                ctx.translate(centerX, centerY);
+                ctx.rotate(this.deadAngle * Math.PI / 180);
+                ctx.translate(-centerX, -centerY);
+            }
+
+            if (currentLevel === 1) this.drawTrex();
+            else this.drawGoTDragon(); 
+
+            ctx.restore();
+
+            // 气泡：水平显示
+            if (currentState === GAME_STATE.WON) {
+                let bubbleX, bubbleY;
+                if (currentLevel === 1) {
+                    bubbleX = this.x + 20;
+                    bubbleY = this.y + 40;
+                } else {
+                    bubbleX = this.x + this.width / 2;
+                    bubbleY = this.y - 40;
+                }
+
+                if (this.isDead) {
+                     this.drawBubble(bubbleX, bubbleY);
+                }
+            }
+        }
+
+        drawTrex() {
+            const bx = this.x; const by = this.y;
+            const rexColor = '#556B2F'; const bellyColor = '#8FBC8F'; 
+            ctx.fillStyle = rexColor; ctx.beginPath(); ctx.moveTo(bx + 90, by + 90); ctx.lineTo(bx + 150, by + 130); ctx.lineTo(bx + 90, by + 120); ctx.fill();
+            ctx.fillRect(bx + 20, by + 90, 30, 50); ctx.fillRect(bx + 70, by + 90, 30, 50);
+            ctx.beginPath(); ctx.moveTo(bx + 20, by + 40); ctx.lineTo(bx + 100, by + 20); ctx.lineTo(bx + 110, by + 110); ctx.lineTo(bx + 30, by + 110); ctx.fill();
+            ctx.fillStyle = bellyColor; ctx.fillRect(bx + 30, by + 50, 40, 50);
+            ctx.fillStyle = rexColor; ctx.fillRect(bx, by, 70, 50);
+            ctx.fillStyle = 'yellow'; ctx.fillRect(bx + 25, by + 10, 8, 8); ctx.fillStyle = 'black'; ctx.fillRect(bx + 27, by + 12, 4, 4);
+            ctx.fillStyle = 'white'; ctx.beginPath(); ctx.moveTo(bx + 5, by + 50); ctx.lineTo(bx + 10, by + 40); ctx.lineTo(bx + 15, by + 50); ctx.lineTo(bx + 20, by + 40); ctx.lineTo(bx + 25, by + 50); ctx.fill();
+            ctx.fillStyle = rexColor; ctx.fillRect(bx + 15, by + 60, 20, 8); ctx.fillRect(bx + 10, by + 60, 5, 12);
+        }
+
+        // --- 核心更新：权游风格龙绘制 ---
+        drawGoTDragon() {
+            const bx = this.x;
+            const by = this.y;
+            
+            // 配色：黑鳞红纹 (Drogon)
+            const mainColor = '#1a1a1a'; // 碳黑
+            const secondaryColor = '#2b0a0a'; // 暗红褐
+            const spikeColor = '#4a0000'; // 血红刺
+            const membraneColor = 'rgba(60, 10, 10, 0.95)';
+            const scaleDetailColor = 'rgba(0,0,0,0.5)';
+
+            // 翅膀参数
+            const wingOffset = Math.sin(this.wingCycle) * 35; // 扇动幅度
+            
+            // 1. 绘制后翼 (看起来在身体后面)
+            ctx.fillStyle = membraneColor;
+            ctx.beginPath();
+            ctx.moveTo(bx + 70, by + 30); // 肩膀
+            ctx.quadraticCurveTo(bx + 120, by - 60 + wingOffset, bx + 220, by - 40 + wingOffset); // 翼指
+            ctx.quadraticCurveTo(bx + 160, by + 80 + wingOffset, bx + 80, by + 60); // 翼膜
+            ctx.fill();
+            
+            // 2. 尾巴 (蜿蜒带刺)
+            ctx.lineWidth = 14;
+            ctx.lineCap = 'round';
+            ctx.strokeStyle = mainColor;
+            ctx.beginPath();
+            ctx.moveTo(bx + 120, by + 40);
+            // 动态尾巴
+            const tailWag = Math.sin(this.wingCycle + 1) * 10;
+            ctx.bezierCurveTo(bx + 160, by + 60, bx + 180, by + 20 + tailWag, bx + 230, by + 80 + tailWag);
+            ctx.stroke();
+
+            // 尾巴上的刺
+            ctx.fillStyle = spikeColor;
+            for(let i=0; i<5; i++) {
+                let tx = bx + 140 + i * 20;
+                let ty = by + 45 + (i%2)*10 + tailWag * (i/5);
+                ctx.beginPath(); ctx.moveTo(tx, ty); ctx.lineTo(tx+5, ty-15); ctx.lineTo(tx+10, ty); ctx.fill();
+            }
+
+            // 3. 身体 (主躯干)
+            ctx.fillStyle = mainColor;
+            ctx.beginPath();
+            ctx.ellipse(bx + 80, by + 40, 50, 25, 0, 0, Math.PI * 2);
+            ctx.fill();
+            
+            // 鳞片纹理
+            ctx.fillStyle = scaleDetailColor;
+            for(let i=0; i<10; i++) {
+                ctx.beginPath();
+                ctx.arc(bx + 60 + Math.random()*40, by + 30 + Math.random()*20, 2, 0, Math.PI*2);
+                ctx.fill();
+            }
+
+            // 4. 前翼 (连接身体)
+            ctx.fillStyle = membraneColor;
+            ctx.beginPath();
+            ctx.moveTo(bx + 60, by + 30);
+            ctx.quadraticCurveTo(bx - 20, by - 70 + wingOffset, bx - 100, by - 20 + wingOffset);
+            ctx.quadraticCurveTo(bx - 40, by + 90 + wingOffset, bx + 50, by + 50);
+            ctx.fill();
+            // 翼骨
+            ctx.strokeStyle = secondaryColor;
+            ctx.lineWidth = 4;
+            ctx.beginPath();
+            ctx.moveTo(bx + 60, by + 30);
+            ctx.quadraticCurveTo(bx - 20, by - 70 + wingOffset, bx - 100, by - 20 + wingOffset);
+            ctx.stroke();
+            // 翼爪
+            ctx.fillStyle = '#111';
+            ctx.beginPath(); ctx.moveTo(bx - 100, by - 20 + wingOffset); ctx.lineTo(bx - 110, by - 10 + wingOffset); ctx.lineTo(bx - 90, by - 10 + wingOffset); ctx.fill();
+
+            // 5. 脖子 (S型长颈)
+            ctx.strokeStyle = mainColor;
+            ctx.lineWidth = 18;
+            ctx.beginPath();
+            ctx.moveTo(bx + 50, by + 40);
+            const neckBob = Math.sin(this.wingCycle) * 5;
+            ctx.bezierCurveTo(bx + 30, by + 20, bx + 50, by - 10 + neckBob, bx + 10, by + 10 + neckBob);
+            ctx.stroke();
+
+            // 背刺
+            ctx.fillStyle = spikeColor;
+            ctx.beginPath(); ctx.moveTo(bx+45, by+25); ctx.lineTo(bx+50, by+10); ctx.lineTo(bx+55, by+25); ctx.fill();
+
+            // 6. 头部 (凶猛、尖锐、角)
+            ctx.save();
+            ctx.translate(bx + 10, by + 10 + neckBob);
+            // 微微低头
+            ctx.rotate(0.2); 
+            
+            // 下颚
+            ctx.fillStyle = '#222';
+            ctx.beginPath(); ctx.moveTo(0, 5); ctx.lineTo(-25, 15); ctx.lineTo(5, 15); ctx.fill();
+            // 上颚/头骨
+            ctx.fillStyle = mainColor;
+            ctx.beginPath();
+            ctx.moveTo(5, 5);
+            ctx.lineTo(10, -10); // 后脑勺
+            ctx.lineTo(-10, -15); 
+            ctx.lineTo(-40, 5); // 鼻尖
+            ctx.lineTo(-35, 10);
+            ctx.lineTo(0, 10);
+            ctx.fill();
+
+            // 龙角
+            ctx.fillStyle = '#000';
+            ctx.beginPath(); ctx.moveTo(8, -8); ctx.lineTo(25, -25); ctx.lineTo(5, -5); ctx.fill();
+            ctx.beginPath(); ctx.moveTo(5, -5); ctx.lineTo(15, -20); ctx.lineTo(0, 0); ctx.fill();
+
+            // 眼睛 (红/橙色发光)
+            ctx.fillStyle = '#ff3300';
+            ctx.beginPath(); ctx.arc(-15, -5, 3, 0, Math.PI*2); ctx.fill();
+            ctx.shadowBlur = 5; ctx.shadowColor = 'red'; ctx.fill(); ctx.shadowBlur = 0;
+
+            // 牙齿
+            ctx.fillStyle = '#eee';
+            ctx.beginPath(); ctx.moveTo(-35, 10); ctx.lineTo(-32, 14); ctx.lineTo(-30, 10); ctx.fill();
+
+            ctx.restore();
+        }
+
+        drawBubble(x, y) {
+            const text = currentLevel === 1 ? "小弟膜拜膜拜膜拜你！" : "我是小趴菜，呜呜呜~";
+            const bubbleWidth = ctx.measureText(text).width + 40;
+            const bubbleHeight = 50;
+
+            ctx.save();
+            // 强制重置变换矩阵，确保气泡水平
+            ctx.setTransform(1, 0, 0, 1, 0, 0);
+
+            ctx.fillStyle = 'rgba(255, 255, 255, 0.95)';
+            ctx.strokeStyle = 'black';
+            ctx.lineWidth = 2;
+            
+            ctx.beginPath();
+            ctx.roundRect(x - bubbleWidth/2, y - bubbleHeight/2, bubbleWidth, bubbleHeight, 10);
+            ctx.fill();
+            ctx.stroke();
+            
+            // 气泡尖角
+            ctx.beginPath();
+            ctx.moveTo(x, y + bubbleHeight/2);
+            ctx.lineTo(x - 10, y + bubbleHeight/2 + 15);
+            ctx.lineTo(x + 10, y + bubbleHeight/2);
+            ctx.fill();
+            ctx.stroke();
+            
+            ctx.fillStyle = 'black';
+            ctx.font = 'bold 20px Microsoft YaHei';
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(text, x, y);
+            ctx.restore();
+        }
+
+        takeDamage() {
+            this.hp--;
+            ctx.save();
+            ctx.globalCompositeOperation = "source-atop";
+            ctx.fillStyle = "rgba(255,255,255,0.8)";
+            ctx.fillRect(this.x, this.y, this.width, this.height);
+            ctx.restore();
+
+            if (this.hp <= 0) {
+                this.hp = 0; 
+                this.isDead = true;
+                fireballs = []; 
+
+                if (currentLevel === 1) {
+                    setTimeout(() => { startTransition(); }, 2000);
+                    currentState = GAME_STATE.WON; 
+                } else {
+                    currentState = GAME_STATE.WON;
+                }
+            }
+        }
+    }
+
+    class Fireball {
+        constructor(x, y, vx, vy) {
+            this.x = x;
+            this.y = y;
+            this.radius = 25; 
+            this.vx = vx;     
+            this.vy = vy;     
+            this.gravity = (currentLevel === 1) ? 0.4 : 0; 
+            this.active = true;
+            this.rotation = 0;
+        }
+
+        update() {
+            this.x += this.vx;
+            this.vy += this.gravity;
+            this.y += this.vy;
+            this.rotation += 0.2;
+
+            if (this.y - this.radius > canvas.height || this.x + this.radius < 0 || this.x - this.radius > canvas.width || this.y < -100) {
+                this.active = false;
+            }
+        }
+
+        draw() {
+            ctx.save();
+            ctx.translate(this.x, this.y);
+            ctx.rotate(this.rotation);
+
+            // 龙火：更绿/黑 (野火风格) 或 经典红黄
+            let gradient;
+            if (currentLevel === 2) {
+                gradient = ctx.createRadialGradient(0, 0, 5, 0, 0, this.radius);
+                gradient.addColorStop(0, '#fff');
+                gradient.addColorStop(0.3, '#ff4500');
+                gradient.addColorStop(1, '#8b0000');
+            } else {
+                gradient = ctx.createRadialGradient(0, 0, 5, 0, 0, this.radius);
+                gradient.addColorStop(0, '#ffff00');
+                gradient.addColorStop(0.4, '#ff9900');
+                gradient.addColorStop(1, '#cc0000');
+            }
+
+            ctx.beginPath();
+            ctx.arc(0, 0, this.radius, 0, Math.PI * 2);
+            ctx.fillStyle = gradient;
+            ctx.fill();
+            ctx.strokeStyle = currentLevel === 2 ? '#330000' : '#660000'; 
+            ctx.lineWidth = 2;
+            ctx.stroke();
+            ctx.restore();
+        }
+    }
+
+    // --- 游戏流程 ---
+
+    function startTransition() {
+        currentState = GAME_STATE.TRANSITION;
+        transitionStartTime = Date.now();
+        currentLevel = 2;
+        setTimeout(() => { initLevel2(); }, 3000);
+    }
+
+    function initLevel2() {
+        currentState = GAME_STATE.PLAYING;
+        player.x = 100; player.y = canvas.height - 100; player.vx = 0; player.vy = 0;
+        boss.initLevel2();
+        fireballs = []; playerBullets = [];
+        levelDisplay.innerText = "2";
+        // 雪花
+        for(let i=0; i<100; i++) {
+            snowParticles.push({
+                x: Math.random() * canvas.width,
+                y: Math.random() * canvas.height,
+                r: Math.random() * 3 + 1,
+                speed: Math.random() * 2 + 1
+            });
+        }
+    }
+
+    // --- 绘制 UI ---
+
+    function drawBossHealthBar() {
+        if (currentState === GAME_STATE.WON && currentLevel === 2) return;
+
+        const barWidth = 400;
+        const barHeight = 25;
+        const x = (canvas.width - barWidth) / 2;
+        const y = 30; 
+
+        ctx.fillStyle = '#333'; ctx.fillRect(x - 2, y - 2, barWidth + 4, barHeight + 4); 
+        ctx.fillStyle = '#440000'; ctx.fillRect(x, y, barWidth, barHeight);
+
+        const ratio = boss.hp / boss.maxHp;
+        if (ratio > 0) {
+            ctx.fillStyle = '#ff0000'; ctx.fillRect(x, y, barWidth * ratio, barHeight);
+        }
+
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.2)'; ctx.fillRect(x, y, barWidth * ratio, barHeight / 2);
+        ctx.strokeStyle = '#fff'; ctx.lineWidth = 1; ctx.strokeRect(x - 2, y - 2, barWidth + 4, barHeight + 4);
+        ctx.fillStyle = '#fff'; ctx.font = 'bold 16px Arial'; ctx.textAlign = 'right';
+        ctx.fillText(currentLevel === 1 ? "BOSS (Ground)" : "BOSS (Dragon)", x - 5, y + 18);
+    }
+
+    function drawTransition() {
+        ctx.fillStyle = '#000'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+        const elapsed = Date.now() - transitionStartTime;
+        const remaining = Math.ceil((3000 - elapsed) / 1000);
+        ctx.fillStyle = '#87CEEB'; ctx.font = 'bold 60px Microsoft YaHei'; ctx.textAlign = 'center';
+        ctx.fillText("第二关：凛冬将至", canvas.width/2, canvas.height/2 - 20);
+        ctx.fillStyle = 'white'; ctx.font = '30px Arial';
+        ctx.fillText(remaining > 0 ? remaining : "FIGHT!", canvas.width/2, canvas.height/2 + 50);
+    }
+
+    // --- 背景绘制 ---
+
+    function drawBackground() {
+        if (currentLevel === 1) {
+            drawCaveBackground();
+        } else {
+            drawIceWorld(); // 修改：冰雪背景
+        }
+    }
+
+    function drawCaveBackground() {
+        ctx.fillStyle = '#0a0a0a'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+        drawText("rgba(179, 0, 0, 0.8)"); 
+        drawRealisticRock(0, 0, 80, canvas.height - 40, true);
+        drawRealisticRock(canvas.width - 80, 0, 80, canvas.height - 40, false);
+        drawRealGround('#8B4513');
+    }
+
+    function drawIceWorld() {
+        // 1. 寒冷天空
+        const grad = ctx.createLinearGradient(0,0,0,canvas.height);
+        grad.addColorStop(0, '#cceeff'); // 极浅蓝
+        grad.addColorStop(1, '#eefafa'); // 白
+        ctx.fillStyle = grad;
+        ctx.fillRect(0,0,canvas.width, canvas.height);
+
+        // 2. 远山
+        ctx.fillStyle = '#d4ebf2';
+        ctx.beginPath();
+        ctx.moveTo(0, canvas.height-40);
+        ctx.lineTo(200, 300); ctx.lineTo(400, canvas.height-40);
+        ctx.moveTo(300, canvas.height-40); ctx.lineTo(600, 250); ctx.lineTo(800, canvas.height-40);
+        ctx.fill();
+
+        // 3. 文字 (深蓝)
+        drawText("rgba(0, 50, 100, 0.3)");
+
+        // 4. 地板：冰面 (带倒影感)
+        drawIceFloor();
+
+        // 5. 雪花粒子更新与绘制
+        ctx.fillStyle = 'rgba(255,255,255,0.8)';
+        for(let p of snowParticles) {
+            p.y += p.speed;
+            p.x += Math.sin(p.y/50);
+            if(p.y > canvas.height) p.y = 0;
+            if(p.x > canvas.width) p.x = 0;
+            if(p.x < 0) p.x = canvas.width;
+            ctx.beginPath(); ctx.arc(p.x, p.y, p.r, 0, Math.PI*2); ctx.fill();
+        }
+    }
+
+    function drawText(color) {
+        ctx.save();
+        ctx.fillStyle = color; 
+        ctx.font = 'bold 100px Microsoft YaHei'; 
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.translate(canvas.width/2, canvas.height/2);
+        ctx.rotate(-5 * Math.PI / 180);
+        ctx.fillText("暴打王心怡", 0, 0);
+        ctx.restore();
+    }
+
+    function drawRealGround(color) {
+        const startY = canvas.height - 40;
+        ctx.fillStyle = color; ctx.fillRect(0, startY, canvas.width, 40);
+        // 砖块纹理...
+        ctx.strokeStyle = 'rgba(0,0,0,0.2)'; ctx.lineWidth = 2;
+        for (let y = startY; y < canvas.height; y += 20) {
+            const offset = (y === startY) ? 0 : 20;
+            for (let x = -40; x < canvas.width; x += 40) ctx.strokeRect(x + offset, y, 40, 20);
+        }
+    }
+
+    function drawIceFloor() {
+        const startY = canvas.height - 40;
+        // 冰面主体
+        const iceGrad = ctx.createLinearGradient(0, startY, 0, canvas.height);
+        iceGrad.addColorStop(0, '#a0d8ef'); // 冰蓝
+        iceGrad.addColorStop(1, '#ffffff');
+        ctx.fillStyle = iceGrad;
+        ctx.fillRect(0, startY, canvas.width, 40);
+
+        // 冰裂纹
+        ctx.strokeStyle = 'rgba(255,255,255,0.7)';
+        ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.moveTo(0, startY); ctx.lineTo(canvas.width, startY); ctx.stroke();
+        
+        ctx.strokeStyle = 'rgba(0, 50, 150, 0.2)';
+        ctx.beginPath();
+        for(let i=0; i<10; i++) {
+            let x = Math.random() * canvas.width;
+            let y = startY + Math.random() * 40;
+            ctx.moveTo(x, y);
+            ctx.lineTo(x + 20, y + 10);
+            ctx.lineTo(x - 10, y + 20);
+        }
+        ctx.stroke();
+    }
+
+    function drawRealisticRock(x, y, width, height, facingRight) {
+        ctx.save();
+        const grd = ctx.createLinearGradient(x, y, x + width, y);
+        if (facingRight) { grd.addColorStop(0, '#555'); grd.addColorStop(1, '#222'); } 
+        else { grd.addColorStop(0, '#222'); grd.addColorStop(1, '#555'); }
+        ctx.fillStyle = grd; ctx.beginPath(); ctx.moveTo(x, y); 
+        ctx.lineTo(facingRight ? x+width : x, y+height);
+        ctx.lineTo(facingRight ? x : x+width, y+height);
+        ctx.fill(); ctx.restore();
+    }
+
+    // --- 主循环 ---
+
+    let player = new Player();
+    let boss = new Boss();
+    let fireballs = [];
+    let playerBullets = [];
+
+    window.addEventListener('keydown', (e) => {
+        if (e.key === 'ArrowLeft' || e.key === 'a') keys.left = true;
+        if (e.key === 'ArrowRight' || e.key === 'd') keys.right = true;
+        if (e.key === 'q' || e.key === 'Q') keys.attack = true;
+        if (e.key === ' ' || e.key === 'w') keys.jump = true;
+    });
+
+    window.addEventListener('keyup', (e) => {
+        if (e.key === 'ArrowLeft' || e.key === 'a') keys.left = false;
+        if (e.key === 'ArrowRight' || e.key === 'd') keys.right = false;
+        if (e.key === 'q' || e.key === 'Q') keys.attack = false;
+        if (e.key === ' ' || e.key === 'w') keys.jump = false;
+    });
+
+    function checkRectCollide(rect1, rect2) {
+        return (rect1.x < rect2.x + rect2.width && rect1.x + rect1.width > rect2.x &&
+                rect1.y < rect2.y + rect2.height && rect1.y + rect1.height > rect2.y);
+    }
+    function checkCircleRectCollide(circle, rect) {
+        let testX = circle.x; let testY = circle.y;
+        if (circle.x < rect.x) testX = rect.x; else if (circle.x > rect.x + rect.width) testX = rect.x + rect.width;
+        if (circle.y < rect.y) testY = rect.y; else if (circle.y > rect.y + rect.height) testY = rect.y + rect.height;
+        let distX = circle.x - testX; let distY = circle.y - testY;
+        return Math.sqrt(distX*distX + distY*distY) <= circle.radius;
+    }
+
+    function updateUI() {
+        let hpStr = ""; for(let i=0; i<player.hp; i++) hpStr += "❤️"; hpDisplay.innerHTML = hpStr;
+    }
+
+    function gameLoop() {
+        if (currentState === GAME_STATE.TRANSITION) { drawTransition(); requestAnimationFrame(gameLoop); return; }
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+        
+        drawBackground();
+
+        if (currentState === GAME_STATE.PLAYING || currentState === GAME_STATE.WON || currentState === GAME_STATE.LOST) {
+            player.update(); boss.update();
+            fireballs.forEach(f => f.update()); fireballs = fireballs.filter(f => f.active);
+            playerBullets.forEach(b => b.update()); playerBullets = playerBullets.filter(b => b.active);
+
+            if (currentState === GAME_STATE.PLAYING) {
+                if (checkRectCollide(player, boss)) player.takeDamage();
+                for (let i = fireballs.length - 1; i >= 0; i--) {
+                    if (checkCircleRectCollide(fireballs[i], player)) { player.takeDamage(); fireballs.splice(i, 1); }
+                }
+                if (currentLevel === 2) {
+                    for (let i = playerBullets.length - 1; i >= 0; i--) {
+                        if (checkRectCollide(playerBullets[i], boss)) { boss.takeDamage(); playerBullets.splice(i, 1); }
+                    }
+                }
+            }
+            boss.draw(); player.draw();
+            fireballs.forEach(f => f.draw()); playerBullets.forEach(b => b.draw());
+            drawBossHealthBar();
+
+            if (currentState === GAME_STATE.LOST) {
+                ctx.fillStyle = 'rgba(0, 0, 0, 0.7)'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+                ctx.fillStyle = '#ff0000'; ctx.font = 'bold 60px Microsoft YaHei'; ctx.textAlign = 'center'; ctx.fillText("闯关失败", canvas.width/2, canvas.height/2);
+                ctx.fillStyle = 'white'; ctx.font = '20px Microsoft YaHei'; ctx.fillText("刷新页面重试", canvas.width/2, canvas.height/2 + 50);
+            }
+        }
+        requestAnimationFrame(gameLoop);
+    }
+
+    updateUI();
+    requestAnimationFrame(gameLoop);
+
+</script>
+</body>
+</html>
